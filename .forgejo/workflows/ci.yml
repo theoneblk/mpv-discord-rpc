@@ -1,0 +1,64 @@
+name: CI
+
+on:
+  pull_request:
+    paths:
+      - "src/**"
+      - "tests/**"
+      - "build.rs"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "Makefile"
+  push:
+    branches:
+      - master
+    tags:
+      - "v*"
+    paths:
+      - "src/**"
+      - "tests/**"
+      - "build.rs"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "Makefile"
+  workflow_dispatch:
+
+jobs:
+  ci:
+    name: Lint, Test & Build
+    runs-on: docker
+    container:
+      image: data.forgejo.org/oci/node:24-trixie
+    steps:
+      - uses: https://data.forgejo.org/actions/checkout@v7
+        with:
+          fetch-depth: 0 # tags, for the build version
+      - uses: https://github.com/dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: Install cross-compilers
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends musl-tools gcc-mingw-w64-x86-64 zip jq
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: make test
+      - run: make build-all
+        env:
+          DISCORD_APP_ID: ${{ vars.DISCORD_APP_ID }}
+          MPV_SOCKET: ${{ vars.MPV_SOCKET }}
+
+      - name: Package executables
+        if: forge.ref_type == 'tag'
+        run: |
+          mkdir -p dist/release
+          name="$PWD/dist/release/mpv-discord-rpc-$GITHUB_REF_NAME"
+          tar -czf "$name-x86_64-linux.tar.gz" README.md LICENSE -C target/x86_64-unknown-linux-musl/release mpv-discord-rpc
+          zip -j "$name-x86_64-windows.zip" README.md LICENSE target/x86_64-pc-windows-gnu/release/mpv-discord-rpc.exe
+
+      - name: Create release
+        if: forge.ref_type == 'tag'
+        uses: https://data.forgejo.org/actions/forgejo-release@v2.13.4
+        with:
+          direction: upload
+          url: ${{ forge.server_url }}
