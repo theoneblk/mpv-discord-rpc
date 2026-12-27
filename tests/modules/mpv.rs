@@ -202,7 +202,7 @@ fn ignores_noise() {
 #[cfg(target_os = "linux")]
 #[test]
 fn watcher_reports_playback_from_socket() {
-    use mpv_discord_rpc::modules::mpv::spawn_watcher;
+    use mpv_discord_rpc::modules::mpv::{Update, spawn_watcher};
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::net::UnixListener;
     use std::sync::mpsc;
@@ -239,7 +239,10 @@ fn watcher_reports_playback_from_socket() {
         let p = rx
             .recv_timeout(deadline - Instant::now())
             .expect("no playback reported");
-        if let Some(p) = p.filter(|p| p.paused && p.path == "/v/a.mkv") {
+        if let Update::Playback(Some(p)) = p
+            && p.paused
+            && p.path == "/v/a.mkv"
+        {
             break p;
         }
     };

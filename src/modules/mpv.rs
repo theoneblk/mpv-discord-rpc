@@ -53,6 +53,15 @@ pub struct Playback {
     pub speed: f64,
 }
 
+/// What the watcher reports.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Update {
+    /// `None` means nothing is playing or mpv is not running.
+    Playback(Option<Playback>),
+    /// mpv is running, but this process may not connect to it.
+    AccessDenied,
+}
+
 /// What to do after handling a line from mpv.
 #[derive(Debug, Default, PartialEq)]
 pub struct Reaction {
@@ -241,8 +250,8 @@ fn connect(socket: &str) -> io::Result<Stream> {
 }
 
 /// Spawns a thread that keeps a connection to mpv and reports playback state
-/// to `sink`. `None` means nothing is playing or mpv is not running.
-pub fn spawn_watcher(socket: String, mut sink: impl FnMut(Option<Playback>) + Send + 'static) {
+/// to `sink`.
+pub fn spawn_watcher(socket: String, mut sink: impl FnMut(Update) + Send + 'static) {
     thread::spawn(move || {
         loop {
             match connect(&socket) {
@@ -252,9 +261,14 @@ pub fn spawn_watcher(socket: String, mut sink: impl FnMut(Option<Playback>) + Se
                         debug!("mpv connection error: {e}");
                     }
                     info!("Disconnected from mpv.");
-                    sink(None);
+                    sink(Update::Playback(None));
                 }
-                Err(e) => debug!("mpv unavailable: {e}"),
+                Err(e) => {
+                    debug!("mpv unavailable: {e}");
+                    if e.kind() == io::ErrorKind::PermissionDenied {
+                        sink(Update::AccessDenied);
+                    }
+                }
             }
             thread::sleep(RECONNECT_DELAY);
         }
@@ -262,7 +276,7 @@ pub fn spawn_watcher(socket: String, mut sink: impl FnMut(Option<Playback>) + Se
 }
 
 /// Runs until mpv closes the connection.
-fn watch(stream: Stream, sink: &mut impl FnMut(Option<Playback>)) -> io::Result<()> {
+fn watch(stream: Stream, sink: &mut impl FnMut(Update)) -> io::Result<()> {
     let mut reader = BufReader::new(stream);
     let mut observer = Observer::new();
 
@@ -286,7 +300,7 @@ fn watch(stream: Stream, sink: &mut impl FnMut(Option<Playback>)) -> io::Result<
         if reaction.changed
             && let Some(snapshot) = observer.snapshot(now)
         {
-            sink(snapshot);
+            sink(Update::Playback(snapshot));
         }
     }
 }

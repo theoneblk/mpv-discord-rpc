@@ -54,11 +54,11 @@ mpv --input-ipc-server=mpvsocket some-file.mkv        # Windows
 
 The daemon exits when its parent process exits, so launch it from the shell or program whose lifetime it should follow.
 
-### Administrator access on Windows
+### Administrator or root access
 
-If Discord runs as administrator, Windows blocks non-administrator programs from its Rich Presence pipe. The daemon therefore asks for administrator access (UAC) each time it starts; mpv itself does not need it. If you decline, the daemon keeps running and works as long as Discord is not running as administrator.
+If Discord or mpv runs as administrator (Windows) or root (Linux), other programs are denied access to its IPC pipe or socket. Only when that happens does the daemon ask for the same access, through UAC on Windows or `pkexec` (polkit) on Linux. This can also happen later, if Discord is started or restarted elevated. It asks at most once per run; if you decline, or `pkexec` is not installed, it keeps running and works once neither is running elevated.
 
-The elevated copy does not inherit environment variables set only in the launching process, so put settings (including `RUST_LOG=debug` for verbose logs) in the `.env` next to the executable. Its log is printed by the original process.
+The elevated copy does not inherit your environment variables or current directory, so put settings (including `RUST_LOG=debug` for verbose logs) in the `.env` next to the executable. Its log appears in the original process's output.
 
 ## Development
 
@@ -68,7 +68,7 @@ src/modules/mpv.rs     mpv IPC: property observation over the socket
 src/modules/arr.rs     Sonarr/Radarr lookups (run on a worker thread)
 src/modules/presence.rs  what to show, and when to update Discord
 src/modules/discord.rs Discord IPC connection with backoff
-src/modules/elevate.rs relaunch as administrator (Windows)
+src/modules/elevate.rs relaunch as administrator (Windows) or root (Linux)
 tests/modules/         integration tests mirroring src/modules/
 ```
 

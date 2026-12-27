@@ -2,7 +2,7 @@ use mpv_discord_rpc::modules::{
     arr::{Arr, LookupResult},
     discord::Discord,
     elevate,
-    mpv::{self, Playback},
+    mpv::{self, Update},
     parent_watch,
     presence::{Desired, Shown, Tracker, unix_now},
 };
@@ -34,7 +34,7 @@ const VERSION: &str = env!("VERGEN_GIT_DESCRIBE");
 const TICK: Duration = Duration::from_secs(1);
 
 enum Event {
-    Playback(Option<Playback>),
+    Mpv(Update),
     Lookup(String, LookupResult),
 }
 
@@ -83,6 +83,14 @@ fn apply(discord: &mut Discord, desired: Desired, last_shown: &mut Option<Shown>
 }
 
 fn main() -> ExitCode {
+    // Discord falls back to /tmp, notably when started through sudo, but the
+    // client library only searches directories named by variables.
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("TEMP").is_none() {
+        // SAFETY: no other threads exist yet.
+        unsafe { std::env::set_var("TEMP", "/tmp") };
+    }
+
     let env_path = load_env();
 
     let mut logger = env_logger::Builder::from_env(
@@ -111,14 +119,7 @@ fn run(env_path: Option<PathBuf>) -> Result<(), Box<dyn Error>> {
         None => warn!("No .env file found; using environment variables only."),
     }
 
-    // Checked before elevating so a second mpv does not prompt again. Released
-    // while elevating so the elevated copy can claim it.
-    let is_first = SingleInstance::new(INSTANCE_NAME)?.is_single();
-    if is_first && elevate::run_elevated() {
-        return Ok(());
-    }
-
-    let instance = SingleInstance::new(INSTANCE_NAME)?;
+    let mut instance = SingleInstance::new(INSTANCE_NAME)?;
 
     if !instance.is_single() {
         info!("Rich Presence is already running. Exiting.");
@@ -147,24 +148,27 @@ fn run(env_path: Option<PathBuf>) -> Result<(), Box<dyn Error>> {
         let _ = lookup_events.send(Event::Lookup(path, result));
     });
 
-    mpv::spawn_watcher(socket, move |playback| {
-        let _ = events.send(Event::Playback(playback));
+    mpv::spawn_watcher(socket, move |update| {
+        let _ = events.send(Event::Mpv(update));
     });
 
     let mut discord = Discord::new(app_id);
     let mut tracker = Tracker::new();
     let mut last_shown: Option<Shown> = None;
+    let mut mpv_denied = false;
+    let mut tried_elevating = false;
 
     info!("Rich Presence {VERSION} started. Press Ctrl+C to exit.");
 
     while running.load(Ordering::SeqCst) {
         match inbox.recv_timeout(TICK) {
-            Ok(Event::Playback(playback)) => {
+            Ok(Event::Mpv(Update::Playback(playback))) => {
                 if let Some(path) = tracker.on_playback(playback, unix_now()) {
                     debug!("Requesting lookup for {path:?}");
                     lookups.send(path)?;
                 }
             }
+            Ok(Event::Mpv(Update::AccessDenied)) => mpv_denied = true,
             Ok(Event::Lookup(path, result)) => tracker.on_lookup(&path, result, Instant::now()),
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
@@ -178,6 +182,24 @@ fn run(env_path: Option<PathBuf>) -> Result<(), Box<dyn Error>> {
         if discord.reconnect() {
             // A fresh connection has no activity; resend.
             last_shown = None;
+        }
+
+        if !tried_elevating && (mpv_denied || discord.access_denied()) {
+            // Ask only once, even if declined.
+            tried_elevating = true;
+            discord.shutdown();
+
+            // Released so the elevated copy can claim it.
+            drop(instance);
+            if elevate::run_elevated(&running) {
+                return Ok(());
+            }
+
+            instance = SingleInstance::new(INSTANCE_NAME)?;
+            if !instance.is_single() {
+                info!("Rich Presence is already running. Exiting.");
+                return Ok(());
+            }
         }
 
         apply(&mut discord, tracker.desired(), &mut last_shown);

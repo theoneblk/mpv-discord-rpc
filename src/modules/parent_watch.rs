@@ -70,6 +70,17 @@ pub fn exit_when_parent_exits(running: Arc<AtomicBool>) {
 
 #[cfg(target_os = "linux")]
 pub fn exit_when_parent_exits(running: Arc<AtomicBool>) {
+    // The parent-death signal is sent with the parent's privileges, so it cannot
+    // reach an elevated copy. Its stdin closes instead.
+    if crate::modules::elevate::is_relaunched() {
+        std::thread::spawn(move || {
+            let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
+            log::info!("Parent process exited.");
+            running.store(false, Ordering::SeqCst);
+        });
+        return;
+    }
+
     unsafe {
         let parent_before = libc::getppid();
 
