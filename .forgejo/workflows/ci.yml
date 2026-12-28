@@ -34,8 +34,20 @@ jobs:
         with:
           fetch-depth: 0 # tags, for the build version
       - uses: https://github.com/dtolnay/rust-toolchain@stable
+        id: rust
         with:
           components: rustfmt, clippy
+      # Compiled dependencies only change with the Rust version or the Cargo files, so commits share a cache.
+      # Cargo always rebuilds this crate, because a fresh checkout has newer files than the cache.
+      - uses: https://data.forgejo.org/actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: cargo-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('Cargo.toml', 'Cargo.lock') }}
+          restore-keys: |
+            cargo-${{ steps.rust.outputs.cachekey }}-
       - name: Install cross-compilers
         run: |
           apt-get update
